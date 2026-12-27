@@ -2,15 +2,16 @@
 """
 Render Machine Worker
 ---------------------
-Run one copy on each render machine. Listens for commands from controller.
+Run one copy on each render machine. Connects to controller and registers.
 
 Required environment:
+  CONTROLLER_HOST   Controller hostname/IP (required)
+  CONTROLLER_PORT   Controller port (default: 9000)
   WORKER_PORT       Port to listen on (default: 8080)
   WORKER_NAME       Friendly name (optional, defaults to hostname)
   CONCURRENCY       Number of concurrent requests (default: 100)
 
-The worker exposes a simple HTTP API for the controller to send tasks.
-No authentication required for maximum performance.
+The worker automatically registers with the controller and sends heartbeats.
 """
 import json
 import os
@@ -19,17 +20,22 @@ import time
 import threading
 import struct
 import random
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from http.client import HTTPSConnection
+from http.client import HTTPConnection, HTTPSConnection
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
 MAX_PAYLOAD_BYTES = 65507  # Maximum UDP payload size
 TIMEOUT_SECONDS = 4
+HEARTBEAT_INTERVAL = 10  # Send heartbeat every 10 seconds
 
+CONTROLLER_HOST = os.environ.get("CONTROLLER_HOST", "")
+CONTROLLER_PORT = int(os.environ.get("CONTROLLER_PORT", "9000"))
 WORKER_PORT = int(os.environ.get("WORKER_PORT", "8080"))
 WORKER_NAME = os.environ.get("WORKER_NAME", socket.gethostname())
 CONCURRENCY = int(os.environ.get("CONCURRENCY", "100"))
+WORKER_ID = str(uuid.uuid4())
 
 # Task statistics
 stats_lock = threading.Lock()
@@ -37,8 +43,75 @@ stats = {
     "total_requests": 0,
     "successful": 0,
     "failed": 0,
-    "active": 0
+    "active": 0,
+    "concurrency": CONCURRENCY
 }
+
+
+def register_with_controller():
+    """Register this worker with the controller"""
+    if not CONTROLLER_HOST:
+        print("[!] CONTROLLER_HOST not set - worker will not register")
+        return False
+    
+    try:
+        conn = HTTPConnection(CONTROLLER_HOST, CONTROLLER_PORT, timeout=10)
+        # Only send worker ID, name, and port - no IP/host info
+        # Controller will detect worker's IP from the connection
+        body = json.dumps({
+            "worker_id": WORKER_ID,
+            "name": WORKER_NAME,
+            "port": WORKER_PORT
+        }).encode("utf-8")
+        
+        headers = {
+            "Content-Type": "application/json",
+            "Content-Length": str(len(body))
+        }
+        
+        conn.request("POST", "/register", body, headers)
+        response = conn.getresponse()
+        conn.close()
+        
+        if response.status == 200:
+            print(f"[+] Registered with controller at {CONTROLLER_HOST}:{CONTROLLER_PORT}")
+            return True
+        else:
+            print(f"[-] Registration failed: HTTP {response.status}")
+            return False
+    except Exception as exc:
+        print(f"[-] Could not register with controller: {exc}")
+        return False
+
+
+def send_heartbeat():
+    """Send periodic heartbeat to controller"""
+    while True:
+        time.sleep(HEARTBEAT_INTERVAL)
+        
+        if not CONTROLLER_HOST:
+            continue
+        
+        try:
+            with stats_lock:
+                stats_copy = dict(stats)
+            
+            conn = HTTPConnection(CONTROLLER_HOST, CONTROLLER_PORT, timeout=5)
+            body = json.dumps({
+                "worker_id": WORKER_ID,
+                "stats": stats_copy
+            }).encode("utf-8")
+            
+            headers = {
+                "Content-Type": "application/json",
+                "Content-Length": str(len(body))
+            }
+            
+            conn.request("POST", "/heartbeat", body, headers)
+            response = conn.getresponse()
+            conn.close()
+        except Exception:
+            pass  # Silently fail on heartbeat errors
 
 
 def generate_udp_payload(size=1024, payload_type="random"):
@@ -268,16 +341,28 @@ class WorkerHandler(BaseHTTPRequestHandler):
 def main():
     global executor
     
-    print(f"[*] Worker '{WORKER_NAME}' starting on port {WORKER_PORT}")
+    print(f"[*] Worker '{WORKER_NAME}' (ID: {WORKER_ID[:8]}...)")
+    print(f"[*] Listening on port {WORKER_PORT}")
     print(f"[*] Concurrency: {CONCURRENCY}")
     print(f"[*] No authentication required")
+    
+    if CONTROLLER_HOST:
+        print(f"[*] Controller: {CONTROLLER_HOST}:{CONTROLLER_PORT}")
+        # Register with controller
+        register_with_controller()
+        
+        # Start heartbeat thread
+        heartbeat_thread = threading.Thread(target=send_heartbeat, daemon=True)
+        heartbeat_thread.start()
+    else:
+        print("[!] CONTROLLER_HOST not set - running standalone (no auto-registration)")
     
     executor = ThreadPoolExecutor(max_workers=CONCURRENCY)
     
     server = ThreadingHTTPServer(("0.0.0.0", WORKER_PORT), WorkerHandler)
     
     try:
-        print(f"[*] Listening on 0.0.0.0:{WORKER_PORT}")
+        print(f"[*] Ready to receive tasks")
         server.serve_forever()
     except KeyboardInterrupt:
         print("\n[*] Shutting down...")
