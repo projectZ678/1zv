@@ -1,0 +1,14 @@
+# Render Machine Controller & Worker Requirements
+# All dependencies use standard library only - no external packages needed
+# Python 3.7+ required
+
+# No external dependencies required
+# This project uses only Python standard library modules:
+# - http.server / http.client (lightweight HTTP)
+# - socket (TCP/UDP operations)
+# - json (data serialization)
+# - threading (concurrency)
+# - concurrent.futures (thread pooling)
+
+# For development/testing only (optional):
+# pytest>=7.0.0
