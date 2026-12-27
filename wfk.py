@@ -4,12 +4,19 @@ Render Machine Worker
 ---------------------
 Run one copy on each render machine. Connects to controller and registers.
 
-Required environment:
-  CONTROLLER_HOST   Controller hostname/IP (required)
-  CONTROLLER_PORT   Controller port (default: 9000)
-  WORKER_PORT       Port to listen on (default: 8080)
-  WORKER_NAME       Friendly name (optional, defaults to hostname)
-  CONCURRENCY       Number of concurrent requests (default: 100)
+Usage:
+  python render_worker.py [controller_ip] [options]
+
+Options:
+  controller_ip          Controller IP/hostname (or will prompt)
+  --port PORT           Worker listen port (default: 8080)
+  --controller-port P   Controller port (default: 9000)
+  --name NAME           Worker name (default: hostname)
+  --concurrency N       Concurrent requests (default: 100)
+
+Example:
+  python render_worker.py 192.168.1.100
+  python render_worker.py 192.168.1.100 --concurrency 200 --name "Render-1"
 
 The worker automatically registers with the controller and sends heartbeats.
 """
@@ -21,6 +28,8 @@ import threading
 import struct
 import random
 import uuid
+import sys
+import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from http.client import HTTPConnection, HTTPSConnection
 from concurrent.futures import ThreadPoolExecutor
@@ -30,11 +39,12 @@ MAX_PAYLOAD_BYTES = 65507  # Maximum UDP payload size
 TIMEOUT_SECONDS = 4
 HEARTBEAT_INTERVAL = 10  # Send heartbeat every 10 seconds
 
-CONTROLLER_HOST = os.environ.get("CONTROLLER_HOST", "")
-CONTROLLER_PORT = int(os.environ.get("CONTROLLER_PORT", "9000"))
-WORKER_PORT = int(os.environ.get("WORKER_PORT", "8080"))
-WORKER_NAME = os.environ.get("WORKER_NAME", socket.gethostname())
-CONCURRENCY = int(os.environ.get("CONCURRENCY", "100"))
+# Global configuration - will be set by parse_args()
+CONTROLLER_HOST = ""
+CONTROLLER_PORT = 9000
+WORKER_PORT = 8080
+WORKER_NAME = socket.gethostname()
+CONCURRENCY = 100
 WORKER_ID = str(uuid.uuid4())
 
 # Task statistics
@@ -338,24 +348,74 @@ class WorkerHandler(BaseHTTPRequestHandler):
         return self.send_json(404, {"error": "not found"})
 
 
+def parse_args():
+    """Parse command line arguments or prompt for required values"""
+    global CONTROLLER_HOST, CONTROLLER_PORT, WORKER_PORT, WORKER_NAME, CONCURRENCY
+    global stats
+    
+    parser = argparse.ArgumentParser(
+        description='Render Worker - Connects to controller and executes tasks',
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog='''
+Examples:
+  python render_worker.py 192.168.1.100
+  python render_worker.py 192.168.1.100 --concurrency 200
+  python render_worker.py 192.168.1.100 --name "Render-1" --port 8080
+        '''
+    )
+    
+    parser.add_argument('controller_host', nargs='?', help='Controller IP/hostname')
+    parser.add_argument('--port', type=int, default=8080, help='Worker listen port (default: 8080)')
+    parser.add_argument('--controller-port', type=int, default=9000, help='Controller port (default: 9000)')
+    parser.add_argument('--name', default=socket.gethostname(), help='Worker name (default: hostname)')
+    parser.add_argument('--concurrency', type=int, default=100, help='Concurrent requests (default: 100)')
+    
+    args = parser.parse_args()
+    
+    # Get controller host from args or prompt
+    if args.controller_host:
+        CONTROLLER_HOST = args.controller_host
+    else:
+        print("\n[*] Render Worker Setup")
+        print("=" * 50)
+        CONTROLLER_HOST = input("Enter controller IP/hostname: ").strip()
+        if not CONTROLLER_HOST:
+            print("[ERROR] Controller host is required!")
+            sys.exit(1)
+    
+    CONTROLLER_PORT = args.controller_port
+    WORKER_PORT = args.port
+    WORKER_NAME = args.name
+    CONCURRENCY = args.concurrency
+    
+    # Validate concurrency
+    if CONCURRENCY < 1 or CONCURRENCY > 1000:
+        print("[ERROR] Concurrency must be between 1 and 1000")
+        sys.exit(1)
+    
+    # Update stats with concurrency
+    stats["concurrency"] = CONCURRENCY
+
+
 def main():
     global executor
     
-    print(f"[*] Worker '{WORKER_NAME}' (ID: {WORKER_ID[:8]}...)")
+    # Parse arguments
+    parse_args()
+    
+    print(f"\n[*] Worker '{WORKER_NAME}' (ID: {WORKER_ID[:8]}...)")
     print(f"[*] Listening on port {WORKER_PORT}")
     print(f"[*] Concurrency: {CONCURRENCY}")
+    print(f"[*] Controller: {CONTROLLER_HOST}:{CONTROLLER_PORT}")
     print(f"[*] No authentication required")
     
-    if CONTROLLER_HOST:
-        print(f"[*] Controller: {CONTROLLER_HOST}:{CONTROLLER_PORT}")
-        # Register with controller
-        register_with_controller()
-        
+    # Register with controller
+    if register_with_controller():
         # Start heartbeat thread
         heartbeat_thread = threading.Thread(target=send_heartbeat, daemon=True)
         heartbeat_thread.start()
     else:
-        print("[!] CONTROLLER_HOST not set - running standalone (no auto-registration)")
+        print("[!] Failed to register, but will continue listening for tasks")
     
     executor = ThreadPoolExecutor(max_workers=CONCURRENCY)
     
