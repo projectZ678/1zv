@@ -4,19 +4,8 @@ Render Machine Worker
 ---------------------
 Run one copy on each render machine. Connects to controller and registers.
 
-Usage:
-  python render_worker.py [controller_ip] [options]
-
-Options:
-  controller_ip          Controller IP/hostname (or will prompt)
-  --port PORT           Worker listen port (default: 8080)
-  --controller-port P   Controller port (default: 9000)
-  --name NAME           Worker name (default: hostname)
-  --concurrency N       Concurrent requests (default: 100)
-
-Example:
-  python render_worker.py 192.168.1.100
-  python render_worker.py 192.168.1.100 --concurrency 200 --name "Render-1"
+Configuration:
+  Edit the settings below, then run: python render_worker.py
 
 The worker automatically registers with the controller and sends heartbeats.
 """
@@ -35,16 +24,20 @@ from http.client import HTTPConnection, HTTPSConnection
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
+# ============================================================================
+# CONFIGURATION - Edit these settings
+# ============================================================================
+CONTROLLER_HOST = "37.19.221.149"  # Change to your controller's IP
+CONTROLLER_PORT = 9000              # Controller port (default: 9000)
+WORKER_PORT = 8080                  # This worker's listen port
+WORKER_NAME = socket.gethostname()  # Worker name (or set custom name)
+CONCURRENCY = 100                   # Concurrent requests (1-1000)
+# ============================================================================
+
 MAX_PAYLOAD_BYTES = 65507  # Maximum UDP payload size
 TIMEOUT_SECONDS = 4
 HEARTBEAT_INTERVAL = 10  # Send heartbeat every 10 seconds
 
-# Global configuration - will be set by parse_args()
-CONTROLLER_HOST = ""
-CONTROLLER_PORT = 9000
-WORKER_PORT = 8080
-WORKER_NAME = socket.gethostname()
-CONCURRENCY = 100
 WORKER_ID = str(uuid.uuid4())
 
 # Task statistics
@@ -349,46 +342,50 @@ class WorkerHandler(BaseHTTPRequestHandler):
 
 
 def parse_args():
-    """Parse command line arguments or prompt for required values"""
+    """Parse command line arguments (optional - overrides config)"""
     global CONTROLLER_HOST, CONTROLLER_PORT, WORKER_PORT, WORKER_NAME, CONCURRENCY
     global stats
     
     parser = argparse.ArgumentParser(
-        description='Render Worker - Connects to controller and executes tasks',
+        description='Render Worker - Edit CONTROLLER_HOST in script or use arguments',
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog='''
-Examples:
-  python render_worker.py 192.168.1.100
-  python render_worker.py 192.168.1.100 --concurrency 200
-  python render_worker.py 192.168.1.100 --name "Render-1" --port 8080
+Configuration:
+  Edit CONTROLLER_HOST at the top of render_worker.py
+  
+Or use command-line arguments to override:
+  python render_worker.py --controller-host 192.168.1.100
+  python render_worker.py --controller-host 192.168.1.100 --concurrency 200
         '''
     )
     
-    parser.add_argument('controller_host', nargs='?', help='Controller IP/hostname')
-    parser.add_argument('--port', type=int, default=8080, help='Worker listen port (default: 8080)')
-    parser.add_argument('--controller-port', type=int, default=9000, help='Controller port (default: 9000)')
-    parser.add_argument('--name', default=socket.gethostname(), help='Worker name (default: hostname)')
-    parser.add_argument('--concurrency', type=int, default=100, help='Concurrent requests (default: 100)')
+    parser.add_argument('--controller-host', help='Controller IP/hostname (overrides config)')
+    parser.add_argument('--port', type=int, help='Worker listen port (overrides config)')
+    parser.add_argument('--controller-port', type=int, help='Controller port (overrides config)')
+    parser.add_argument('--name', help='Worker name (overrides config)')
+    parser.add_argument('--concurrency', type=int, help='Concurrent requests (overrides config)')
     
     args = parser.parse_args()
     
-    # Get controller host from args or prompt
+    # Override config with command-line arguments if provided
     if args.controller_host:
         CONTROLLER_HOST = args.controller_host
-    else:
-        print("\n[*] Render Worker Setup")
-        print("=" * 50)
-        CONTROLLER_HOST = input("Enter controller IP/hostname: ").strip()
-        if not CONTROLLER_HOST:
-            print("[ERROR] Controller host is required!")
-            sys.exit(1)
+    if args.port:
+        WORKER_PORT = args.port
+    if args.controller_port:
+        CONTROLLER_PORT = args.controller_port
+    if args.name:
+        WORKER_NAME = args.name
+    if args.concurrency:
+        CONCURRENCY = args.concurrency
     
-    CONTROLLER_PORT = args.controller_port
-    WORKER_PORT = args.port
-    WORKER_NAME = args.name
-    CONCURRENCY = args.concurrency
+    # Validate
+    if not CONTROLLER_HOST:
+        print("\n[ERROR] CONTROLLER_HOST not set!")
+        print("Edit the CONTROLLER_HOST setting at the top of render_worker.py")
+        print("Or use: python render_worker.py --controller-host 192.168.1.100")
+        sys.exit(1)
     
-    # Validate concurrency
     if CONCURRENCY < 1 or CONCURRENCY > 1000:
         print("[ERROR] Concurrency must be between 1 and 1000")
         sys.exit(1)
@@ -400,7 +397,7 @@ Examples:
 def main():
     global executor
     
-    # Parse arguments
+    # Parse arguments (allows overriding config)
     parse_args()
     
     print(f"\n[*] Worker '{WORKER_NAME}' (ID: {WORKER_ID[:8]}...)")
